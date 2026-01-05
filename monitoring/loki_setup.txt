@@ -1,0 +1,301 @@
+# Grafana Loki Setup Guide
+
+
+================================================================================
+OVERVIEW
+================================================================================
+
+Grafana Loki is a log aggregation system designed to store and query logs from
+all your applications and infrastructure. This guide demonstrates how to set up
+Loki for monitoring our DevOps application.
+
+================================================================================
+PREREQUISITES
+================================================================================
+
+- Docker installed and running
+- Docker Compose (optional, for advanced setup)
+- Network connectivity on port 3100
+
+================================================================================
+STEP 1: STARTING LOKI WITH DOCKER
+================================================================================
+
+The simplest way to run Loki is using Docker:
+
+Command:
+--------
+docker run -d \
+  --name=loki \
+  -p 3100:3100 \
+  grafana/loki:latest
+
+Explanation:
+- `-d`: Run container in detached mode (background)
+- `--name=loki`: Name the container "loki"
+- `-p 3100:3100`: Expose Loki on port 3100
+- `grafana/loki:latest`: Use the latest Loki image
+
+Verify Loki is running:
+-----------------------
+docker ps | grep loki
+
+Expected output:
+CONTAINER ID   IMAGE                    STATUS         PORTS
+abc123def456   grafana/loki:latest     Up 2 minutes   0.0.0.0:3100->3100/tcp
+
+================================================================================
+STEP 2: CONFIGURING LOG FORWARDING
+================================================================================
+
+Option A: Using Promtail (Loki's log shipper)
+----------------------------------------------
+
+1. Create a Promtail configuration file (promtail-config.yml):
+
+---
+server:
+  http_listen_port: 9080
+  grpc_listen_port: 0
+
+positions:
+  filename: /tmp/positions.yaml
+
+clients:
+  - url: http://localhost:3100/loki/api/v1/push
+
+scrape_configs:
+  - job_name: docker
+    static_configs:
+      - targets:
+          - localhost
+        labels:
+          job: devops
+          __path__: /var/log/docker/*.log
+---
+
+2. Run Promtail:
+
+docker run -d \
+  --name=promtail \
+  -v $(pwd)/promtail-config.yml:/etc/promtail/config.yml \
+  -v /var/log:/var/log \
+  grafana/promtail:latest \
+  -config.file=/etc/promtail/config.yml
+
+
+Option B: Using Docker Loki Driver
+-----------------------------------
+
+Configure Docker to send logs directly to Loki:
+
+docker run --log-driver=loki \
+  --log-opt loki-url="http://localhost:3100/loki/api/v1/push" \
+  --log-opt loki-retries=5 \
+  --log-opt loki-batch-size=400 \
+  devops-hello:latest
+
+
+Option C: Manual Log Forwarding from Nomad
+-------------------------------------------
+
+In your Nomad job file, configure logging:
+
+task "hello" {
+  driver = "docker"
+  
+  config {
+    logging {
+      type = "loki"
+      config {
+        loki-url = "http://localhost:3100/loki/api/v1/push"
+        loki-batch-size = "400"
+      }
+    }
+  }
+}
+
+================================================================================
+STEP 3: VIEWING LOGS
+================================================================================
+
+Method 1: Using LogCLI (Command Line)
+--------------------------------------
+
+Install LogCLI:
+go install github.com/grafana/loki/cmd/logcli@latest
+
+Query logs:
+logcli query '{job="devops"}' --addr=http://localhost:3100
+
+Show last 10 log lines:
+logcli query '{job="devops"}' --limit=10 --addr=http://localhost:3100
+
+
+Method 2: Using cURL (HTTP API)
+--------------------------------
+
+Query recent logs:
+curl -G -s "http://localhost:3100/loki/api/v1/query" \
+  --data-urlencode 'query={job="devops"}' \
+  --data-urlencode 'limit=100'
+
+Check Loki health:
+curl http://localhost:3100/ready
+
+Expected response: "ready"
+
+
+Method 3: Using Grafana (Recommended for Production)
+----------------------------------------------------
+
+1. Start Grafana:
+
+docker run -d \
+  --name=grafana \
+  -p 3000:3000 \
+  grafana/grafana:latest
+
+2. Access Grafana at http://localhost:3000 (default user/pass: admin/admin)
+
+3. Add Loki as a data source:
+   - Go to Configuration > Data Sources
+   - Click "Add data source"
+   - Select "Loki"
+   - URL: http://loki:3100 (or http://localhost:3100)
+   - Click "Save & Test"
+
+4. Create a dashboard to visualize logs
+
+================================================================================
+STEP 4: TESTING THE SETUP
+================================================================================
+
+1. Generate some logs by running your application:
+
+docker run --rm \
+  --log-driver=loki \
+  --log-opt loki-url="http://localhost:3100/loki/api/v1/push" \
+  devops-hello:latest
+
+2. Query the logs:
+
+curl -G -s "http://localhost:3100/loki/api/v1/query" \
+  --data-urlencode 'query={job="devops"}' | jq
+
+3. Expected output should include your "Hello, DevOps!" log message
+
+================================================================================
+STEP 5: DOCKER COMPOSE SETUP (OPTIONAL - RECOMMENDED)
+================================================================================
+
+Create a docker-compose.yml for easy deployment:
+
+---
+version: "3.8"
+
+services:
+  loki:
+    image: grafana/loki:latest
+    ports:
+      - "3100:3100"
+    command: -config.file=/etc/loki/local-config.yaml
+    volumes:
+      - loki-data:/loki
+
+  grafana:
+    image: grafana/grafana:latest
+    ports:
+      - "3000:3000"
+    environment:
+      - GF_SECURITY_ADMIN_PASSWORD=admin
+    volumes:
+      - grafana-data:/var/lib/grafana
+
+volumes:
+  loki-data:
+  grafana-data:
+---
+
+Start with: docker-compose up -d
+Stop with: docker-compose down
+
+================================================================================
+TROUBLESHOOTING
+================================================================================
+
+Issue: Loki container won't start
+Solution: Check logs with: docker logs loki
+
+Issue: Can't reach Loki on port 3100
+Solution: Verify firewall settings and container port mapping
+
+Issue: No logs appearing in Loki
+Solution: 
+  - Check Promtail is running: docker ps | grep promtail
+  - Verify log file paths are correct
+  - Check Loki URL configuration in clients
+
+Issue: "Connection refused" when querying
+Solution: Ensure Loki container is running and healthy:
+  docker ps
+  curl http://localhost:3100/ready
+
+================================================================================
+BEST PRACTICES
+================================================================================
+
+1. Use labels effectively for log organization
+2. Configure log retention policies to manage disk space
+3. Set up alerts for critical log patterns
+4. Use Grafana for visualization and dashboards
+5. Implement log sampling for high-volume applications
+6. Secure Loki with authentication in production
+7. Regular backup of Loki data volume
+
+================================================================================
+PRODUCTION CONSIDERATIONS
+================================================================================
+
+For production deployments:
+- Use persistent volumes for Loki data
+- Configure authentication and TLS
+- Set up log retention and compaction
+- Use a distributed Loki setup for high availability
+- Implement proper monitoring for Loki itself
+- Configure resource limits and scaling
+
+================================================================================
+USEFUL COMMANDS SUMMARY
+================================================================================
+
+# Start Loki
+docker run -d --name=loki -p 3100:3100 grafana/loki:latest
+
+# Check Loki status
+docker ps | grep loki
+
+# View Loki logs
+docker logs loki
+
+# Test Loki health
+curl http://localhost:3100/ready
+
+# Query logs via API
+curl -G -s "http://localhost:3100/loki/api/v1/query" \
+  --data-urlencode 'query={job="devops"}'
+
+# Stop Loki
+docker stop loki
+
+# Remove Loki container
+docker rm loki
+
+================================================================================
+ADDITIONAL RESOURCES
+================================================================================
+
+- Official Documentation: https://grafana.com/docs/loki/latest/
+- GitHub Repository: https://github.com/grafana/loki
+- Grafana Loki Tutorial: https://grafana.com/docs/loki/latest/getting-started/
+- LogQL Query Language: https://grafana.com/docs/loki/latest/logql/

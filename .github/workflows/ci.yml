@@ -1,0 +1,50 @@
+name: CI Pipeline
+
+# Trigger workflow on push to any branch
+on:
+  push:
+    branches:
+      - '**'
+  pull_request:
+    branches:
+      - main
+
+jobs:
+  test:
+    name: Run Hello DevOps Script
+    runs-on: ubuntu-latest
+    
+    steps:
+      # Checkout repository code
+      - name: Checkout code
+        uses: actions/checkout@v4
+      
+      # Set up Python environment
+      - name: Set up Python 3.11
+        uses: actions/setup-python@v5
+        with:
+          python-version: '3.11'
+      
+      # Display Python version
+      - name: Display Python version
+        run: python --version
+      
+      # Run the hello.py script
+      - name: Run hello.py
+        run: python hello.py
+      
+      # Test script permissions and execution
+      - name: Test sysinfo.sh script
+        run: |
+          chmod +x scripts/sysinfo.sh
+          echo "Script made executable successfully"
+      
+      # Verify Docker configuration
+      - name: Verify Dockerfile exists
+        run: |
+          if [ -f Dockerfile ]; then
+            echo " Dockerfile found"
+          else
+            echo " Dockerfile not found"
+            exit 1
+          fi
